@@ -7,5 +7,20 @@
 Debug/
 *~
 *.pyc
+/def.mk
+/config.log
+/config.status
+/autom4te.cache/
+.dep/
+__pycache__/
+/test/native/.build/
+/test/pytest/ropotest_file[123].h5
+/test/pytest/realtime-output/
+/tools/here/
+/bench-build/
+/docs/personal/
+.ruff_cache
+.run
+.idea
 
-
+/bench-out/

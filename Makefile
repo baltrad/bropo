@@ -54,19 +54,42 @@ test: build def.mk
 	@chmod +x ./tools/test_ropo.sh
 	@./tools/test_ropo.sh
 
+.PHONY: check
+check: test
+
+.PHONY: help
+help:
+	@echo "make                Build bRopo"
+	@echo "make install        Install bRopo"
+	@echo "make test           Run unit tests (also make check)"
+	@echo "make verify         Run extended checks of the current build"
+	@echo "make verify-parity  Compare with the bundled Recursive build"
+	@echo "make doc            Generate documentation"
+	@echo "make clean          Remove build artifacts"
+	@echo "make distclean      Remove build and configuration artifacts"
+
 .PHONY:clean
 clean:
+	$(RM) -r bench-build
 	$(MAKE) -C ropo clean
 	$(MAKE) -C pyropo clean
 	$(MAKE) -C bin clean
 	$(MAKE) -C doxygen distclean
 	$(MAKE) -C test/pytest clean
+	@$(RM) -r pyropo/__pycache__ tools/__pycache__ test/*/__pycache__
 
 .PHONY:distclean
 distclean:
+	$(RM) -r bench-build
 	$(MAKE) -C ropo distclean
 	$(MAKE) -C pyropo distclean
 	$(MAKE) -C bin distclean
 	$(MAKE) -C doxygen distclean
 	$(MAKE) -C test/pytest distclean
+	@$(RM) -r pyropo/__pycache__ tools/__pycache__ test/*/__pycache__
 	@\rm -f *~ config.log config.status def.mk
+
+RUN_TOOL = ./tools/run_python_script.sh
+
+include tools/comparisons/bench.mk
+include test/verify.mk

@@ -1,20 +1,25 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
 '''
 Created on Sep 1, 2011
 
 @author: anders
 '''
+import os
 import unittest
+
+import numpy
 
 import _fmiimage
 import _raveio
 import _ropogenerator
-import os, string, sys
 import _rave
 import _polarscanparam
 import _polarscan
 import _ravefield
 import ropo_realtime
-import numpy
+
+
 
 class PyRopoGeneratorTest(unittest.TestCase):
   PVOL_TESTFILE="fixtures/pvol_seang_20090501T120000Z.h5"
@@ -68,12 +73,165 @@ class PyRopoGeneratorTest(unittest.TestCase):
     b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
     b.speck(-20, 5)
 
+  @staticmethod
+  def _speckInput(data, dtype=numpy.uint8, metadata=(0.5, -32.0, 255.0, 0.0)):
+    parameter = _polarscanparam.new()
+    parameter.quantity = "DBZH"
+    parameter.gain, parameter.offset, parameter.nodata, parameter.undetect = metadata
+    parameter.setData(numpy.asarray(data, dtype=dtype))
+    scan = _polarscan.new()
+    scan.addParameter(parameter)
+    return scan, _fmiimage.fromRave(scan, "DBZH")
+
+  def testSpeckConnectedComponents(self):
+    # Only edge-sharing gates connect. The segment score is propagated
+    # unchanged to its gates. For maxA=5, areas 1, 5, 6, 7 and 8 yield
+    # stored probabilities 213, 128, 116, 107 and 99 respectively.
+    cases = (
+      ("empty", [[0, 0], [0, 0]], [[0, 0], [0, 0]]),
+      ("single gate", [[200]], [[213]]),
+      ("solid", [[200, 200, 200], [200, 200, 200]], [[116, 116, 116], [116, 116, 116]]),
+      ("checkerboard", [[200, 0, 200], [0, 200, 0], [200, 0, 200]],
+       [[213, 0, 213], [0, 213, 0], [213, 0, 213]]),
+      ("diagonal", [[200, 0, 0], [0, 200, 0], [0, 0, 200]],
+       [[213, 0, 0], [0, 213, 0], [0, 0, 213]]),
+      ("winding", [[200, 200, 200], [0, 0, 200], [200, 200, 200]],
+       [[107, 107, 107], [0, 0, 107], [107, 107, 107]]),
+      ("branching", [[0, 200, 0], [200, 200, 200], [0, 200, 0]],
+       [[0, 128, 0], [128, 128, 128], [0, 128, 0]]),
+      ("ring", [[200, 200, 200], [200, 0, 200], [200, 200, 200]],
+       [[99, 99, 99], [99, 0, 99], [99, 99, 99]]),
+      ("separate ray ends", [[0, 0, 200], [200, 0, 0]], [[0, 0, 213], [213, 0, 0]]),
+    )
+    generator = _ropogenerator.new()
+    # Reuse the generator across different shapes and return to the first scan.
+    for name, data, expected in (*cases, cases[0]):
+      with self.subTest(shape=name):
+        _, image = self._speckInput(data)
+        generator.setImage(image)
+        self.assertEqual(0, generator.getProbabilityFieldCount())
+        generator.speck(-20, 5)
+        self.assertEqual(1, generator.getProbabilityFieldCount())
+        actual = generator.getProbabilityField(0).toRaveField(1).getData()
+        numpy.testing.assert_array_equal(expected, actual)
+
+  def testSpeckReflectivityThreshold(self):
+    # At -20 dBZ, raw 24 qualifies. With this encoding the detector
+    # sees undetect (0) below the threshold and nodata (255) above it.
+    data = numpy.array([[0, 23, 24, 25, 0, 255]], dtype=numpy.uint8)
+    expected = numpy.array([[0, 0, 183, 183, 0, 213]], dtype=numpy.uint8)
+    for scan_data, scores in ((data, expected), (data.T, expected.T)):
+      with self.subTest(shape=scan_data.shape):
+        _, image = self._speckInput(scan_data)
+        generator = _ropogenerator.new(image).speck(-20, 5)
+        numpy.testing.assert_array_equal(scores, generator.getProbabilityField(0).toRaveField(1).getData())
+
+  def testSpeckPreservesRepresentableRadarEncodings(self):
+    # The same reflectivities use different gain, offset and sentinel values.
+    # The uint32 case includes an unaffected value above INT32_MAX.
+    encodings = (
+      (numpy.uint8, 0.5, -32.0, 255.0, 0.0),
+      (numpy.int8, 0.5, -32.0, 127.0, 0.0),
+      (numpy.int16, 0.25, -16.0, -32768.0, -32767.0),
+      (numpy.uint16, 0.25, -64.0, 65535.0, 65534.0),
+      (numpy.int32, 2.0**-23, -32.0, -2147483648.0, -2147483647.0),
+      (numpy.uint32, 2.0**-27, -32.0, 4294967295.0, 4294967294.0),
+      (numpy.float32, 0.25, -64.125, 1001.0, 1000.0),
+      (numpy.float64, 0.125, -16.03125, -1001.0, -1000.0),
+    )
+    # At -20 dBZ the size-two and nodata components qualify. A component
+    # of six gates scores 116, so a restoration cutoff of 128 keeps it.
+    for dtype, gain, offset, nodata, undetect in encodings:
+      with self.subTest(dtype=dtype.__name__):
+        low, at, above, high = ((dbz - offset) / gain for dbz in (-20.5, -20.0, -19.5, -12.0))
+        data = numpy.array([[undetect, low, at, above, undetect, nodata, undetect] + [high] * 6], dtype=dtype)
+        metadata = (gain, offset, nodata, undetect)
+        scan, image = self._speckInput(data, dtype, metadata)
+        nodata_code = 127 if dtype == numpy.int8 else 255
+        numpy.testing.assert_array_equal(
+          [[0, 23, 24, 25, 0, nodata_code, 0] + [40] * 6], image.toRaveField(1).getData()
+        )
+        original = [image.getOriginalValue(bin_index, 0) for bin_index in range(data.shape[1])]
+        numpy.testing.assert_array_equal(data[0], original)
+        generator = _ropogenerator.new(image).speck(-20, 5)
+        classification = generator.classify().classification.toRaveField(1)
+        self.assertEqual("fi.fmi.ropo.detector.classification", classification.getAttribute("how/task"))
+        self.assertEqual("SPECK: -20,5", classification.getAttribute("how/task_args"))
+        scores = classification.getData()
+        self.assertEqual(numpy.uint8, scores.dtype)
+        numpy.testing.assert_array_equal([[0, 0, 183, 183, 0, 213, 0] + [116] * 6], scores)
+        # After flagged gates are erased, restore2 finds only the low gate
+        # near bins 2 and 3, and only the high gate near bin 5.
+        for restore, replacements in ((generator.restore, undetect), (generator.restore2, (low, low, high))):
+          with self.subTest(operation=restore.__name__):
+            restored = restore(128).toPolarScan().getParameter("DBZH")
+            restored_data = restored.getData()
+            expected = data.copy()
+            expected[0, [2, 3, 5]] = replacements
+            self.assertEqual(data.dtype, restored_data.dtype)
+            self.assertEqual(metadata, (restored.gain, restored.offset, restored.nodata, restored.undetect))
+            numpy.testing.assert_array_equal(expected, restored_data)
+        numpy.testing.assert_array_equal(data, scan.getParameter("DBZH").getData())
+
+  def testSpeckEncodingChangesThresholdQuantization(self):
+    # Both inputs represent -20.25 and -19.5 dBZ. The byte encoding truncates
+    # the -20 dBZ cutoff to 16. The wider encoding maps to FMI 23 and 25,
+    # with a cutoff of 24. This quantization precedes Speck traversal.
+    for dtype, fmi, scores in ((numpy.uint8, [16, 17], [183, 183]), (numpy.int16, [23, 25], [0, 213])):
+      with self.subTest(dtype=dtype):
+        _, image = self._speckInput([[16, 17]], dtype, (0.75, -32.25, 255.0, 0.0))
+        numpy.testing.assert_array_equal([fmi], image.toRaveField(1).getData())
+        generator = _ropogenerator.new(image).speck(-20, 5)
+        numpy.testing.assert_array_equal([scores], generator.getProbabilityField(0).toRaveField(1).getData())
+
+  def testSpeckAreaClassificationAndRestore(self):
+    # Three independent components of sizes maxA-1, maxA and maxA+1.
+    data = [[23] + [200] * 4 + [0] + [200] * 5 + [0] + [200] * 6]
+    expected = [[0] + [142] * 4 + [0] + [128] * 5 + [0] + [116] * 6]
+    scan, image = self._speckInput(data)
+    generator = _ropogenerator.new(image).speck(-20, 5)
+    probability = generator.getProbabilityField(0).toRaveField(1)
+    numpy.testing.assert_array_equal(expected, probability.getData())
+    self.assertEqual("fi.fmi.ropo.detector", probability.getAttribute("how/task"))
+    self.assertEqual("SPECK: -20,5", probability.getAttribute("how/task_args"))
+    classification = generator.classify().classification.toRaveField(1)
+    numpy.testing.assert_array_equal(expected, classification.getData())
+    self.assertEqual("fi.fmi.ropo.detector.classification", classification.getAttribute("how/task"))
+    self.assertEqual("SPECK: -20,5", classification.getAttribute("how/task_args"))
+    self.assertEqual(-1.0 / 255.0, classification.getAttribute("what/gain"))
+    self.assertEqual(1.0, classification.getAttribute("what/offset"))
+
+    restored = generator.restore(128).toPolarScan().getParameter("DBZH")
+    numpy.testing.assert_array_equal([[23] + [0] * 11 + [200] * 6], restored.getData())
+    self.assertEqual((0.5, -32.0, 0.0, 255.0), (restored.gain, restored.offset, restored.undetect, restored.nodata))
+    numpy.testing.assert_array_equal(data, scan.getParameter("DBZH").getData())
+
+  def testSpeck_largeScan(self):
+    shape = (360, 8274)  # ODIM data arrays are indexed by ray, then bin.
+    scan, image = self._speckInput(numpy.full(shape, 200, dtype=numpy.uint8))
+    generator = _ropogenerator.new(image).speck(-20, 5)
+    probability = generator.getProbabilityField(0).toRaveField(1).getData()
+    self.assertEqual(shape, probability.shape)
+    self.assertEqual(numpy.uint8, probability.dtype)
+    # A single large component saturates at area 250, giving 5 after
+    # the Speck probability mapping with half-width 5.
+    self.assertTrue(numpy.all(probability == 5))
+    self.assertTrue(numpy.all(scan.getParameter("DBZH").getData() == 200))
+
   def testSpeck_differentUndetect_restore(self):
     a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
     a.getParameter("DBZH").undetect = 254.0
     b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
     c=b.speck(-20, 5).restore(50).toPolarScan().getParameter("DBZH")
     self.assertAlmostEqual(254.0, c.undetect, 4)
+
+  def testSpeckNormOldv2(self):
+    _, image = self._speckInput([[200] + [0] * 6 + [200]])
+    generator = _ropogenerator.new(image).speckNormOld(-20, 5, 5)
+    probability = generator.getProbabilityField(0).toRaveField(1)
+    # Identical singleton areas are weighted by 1 at bin 0 and by 4 at bin 7.
+    numpy.testing.assert_array_equal([[213] + [0] * 6 + [142]], probability.getData())
+    self.assertEqual("SPECKNORMOLD: -20,5,5", probability.getAttribute("how/task_args"))
 
   def testSpeckNormOld(self):
     a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
@@ -382,7 +540,7 @@ class PyRopoGeneratorTest(unittest.TestCase):
       os.unlink(object.filename)
     object.save()
 
-    
+
 if __name__ == "__main__":
   #import sys;sys.argv = ['', 'Test.testName']
   unittest.main()

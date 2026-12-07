@@ -18,8 +18,29 @@
 
     You should have received a copy of the GNU Lesser Public License
     along with bRopo.  If not, see <http://www.gnu.org/licenses/>. */
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/**
+ * @file fmi_image_filter_speck.c
+ * @brief Binary probe for segment operations.
+ *
+ * The recursive flood-fill could exhaust the stack on large connected
+ * segments. Explicit paths replace recursive call frames while preserving
+ * seed order, neighbour order, histogram values and callback order.
+ *
+ * @see M. Peura (2002), Computer vision methods for anomaly removal,
+ * Proceedings of ERAD 2002, pp. 312-317, sections 2.3 and 3.2.
+ *
+ * @author Markus Peura (original implementation, FMI)
+ * @author Isac Einarsson (iterative implementation, SMHI, 2026)
+ */
 
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
+
+#include "rave_alloc.h"
+
 #include "fmi_util.h"
 #include "fmi_image.h"
 #include "fmi_image_filter.h"
@@ -28,251 +49,459 @@
 
 /* THIS IS THE GOOD OLD BINARY PROBE */
 
-#define UNVISITED 0
-#define DETECTED  128
-#define DONE      255
-
-/* shared with the new fmi_image_speck  */
-FmiImage *PROBE_DOMAIN;
-FmiImage *PROBE_SOURCE;
-FmiImage *PROBE_TARGET;
-FmiImage PROBE_BOOK[1]; 
-
-/**
- * So that we keep track on if the probe book is initialized properly or not
+/** @name Bookkeeping plane states
+ * @{
  */
-static int probe_book_initialized = 0;
-
-Histogram PROBE_SPECK_HISTOGRAM;
-int  (* PROBE_SPECK_HISTOGRAM_INFO)(Histogram);
-
-/*=========================================================================*/
+#define UNVISITED 0   /**< Not yet reached. */
+#define DETECTED  128 /**< Background visited or speck seed awaiting propagation. */
+#define DONE      255 /**< Attribute propagated. */
+/** @} */
 
 /* unit steps in four directions */
-int ROTX(int dir){ 
-  static int rotx[4]={ 1, 0, 0,-1};
-  return (rotx[dir&3]); 
-} 
+static const int rotx[4] = {1, 0, 0, -1};
+static const int roty[4] = {0, -1, 1, 0};
 
-int ROTY(int dir){ 
-  static int roty[4]={ 0,-1, 1, 0};   
-  return (roty[dir&3]); 
-} 
-
-/* stack-minimisation trick */
-int ROT_CODE(int i,int j){ 
-  return ( (((i+j)&64)+2*((i-j)&64))/64 ); 
-} 
-
-
-/* trace = book keeping image */
-
-/* subroutine: process single speck */
-/*void probe_speck(FmiImage *target,FmiImage *trace,int i,int j,unsigned char min_value,Histogram PROBE_SPECK_HISTOGRAM){ */
-/*void probe_speck(FmiImage *domain,FmiImage *trace,int i,int j,unsigned char min_value){ */
-void probe_speck(int i,int j,unsigned char min_value){
-  /* ,int *area,int histogram[256],int *perimeter){ */
-  int dir;
-  static unsigned char g;
-
-  if (!legal_coords(PROBE_DOMAIN,i,j)){          /* OUTSIDE IMAGE  */
-    PROBE_SPECK_HISTOGRAM[HIST_SIZE]++;
-    PROBE_SPECK_HISTOGRAM[HIST_PERIMx3]+=3;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_I]+=i;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_J]+=j;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_II]+=i*i;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_JJ]+=j*j;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_IJ]+=i*j;
-    return;}
-
-  if ((g=get_pixel(PROBE_DOMAIN,i,j,0))<min_value){    /* OUTSIDE SPECK  */
-    PROBE_SPECK_HISTOGRAM[HIST_SIZE]++;
-    PROBE_SPECK_HISTOGRAM[HIST_PERIMx3]+=3;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_I]+=i;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_J]+=j;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_II]+=i*i;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_JJ]+=j*j;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_IJ]+=i*j;
-    return;}
-
-  if (get_pixel(PROBE_TARGET,i,j,0)!=UNVISITED)   /* ALREADY MARKED */
-    return; 
-
-  put_pixel(PROBE_TARGET,i,j,0,VISITED);
-  /*  ++(*area);   */
-  PROBE_SPECK_HISTOGRAM[HIST_AREA]++;
-  g=get_pixel(PROBE_SOURCE,i,j,0);
-  PROBE_SPECK_HISTOGRAM[g]++;
-  if (g<PROBE_SPECK_HISTOGRAM[HIST_MIN])
-    PROBE_SPECK_HISTOGRAM[HIST_MIN]=g;
-  if (g>PROBE_SPECK_HISTOGRAM[HIST_MAX])
-    PROBE_SPECK_HISTOGRAM[HIST_MAX]=g;
-
-  /*
-    histogram[HIST_SUM_I]+=i;
-    histogram[HIST_SUM_J]+=j;
-    histogram[HIST_SUM_II]+=i*i;
-    histogram[HIST_SUM_JJ]+=j*j;
-    histogram[HIST_SUM_IY]+=i*j;
-  */
-  /*  if (histogram[HIST_SUM_II]>(INT_MAX/16)) */
-  /*  printf("SUM_II=%d\n",histogram[HIST_SUM_II]); */
-
-  dir=ROT_CODE(i,j);
-  probe_speck(i+ROTX(dir  ),j+ROTY(dir  ),min_value);
-  probe_speck(i+ROTX(dir+1),j+ROTY(dir+1),min_value);
-  probe_speck(i+ROTX(dir+2),j+ROTY(dir+2),min_value);
-  probe_speck(i+ROTX(dir+3),j+ROTY(dir+3),min_value);
-  return;
+int ROTX(int dir){
+  return rotx[(unsigned)dir & 3];
 }
 
-/* subroutine: process single speck */
-/*void propagate_attribute(FmiImage *domain,FmiImage *trace,int i,int j,unsigned char min_value,unsigned char attribute){ */
-void propagate_attribute(int i,int j,unsigned char min_value,unsigned char attribute){
-  int dir;
-  if (!legal_coords(PROBE_DOMAIN,i,j))    return; /* OUTSIDE IMAGE  */
-  if (get_pixel(PROBE_DOMAIN,i,j,0)<min_value)  return; /* OUTSIDE SPECK  */
-  if (get_pixel(PROBE_BOOK, i,j,0)==DONE) return;
-  put_pixel(PROBE_TARGET,i,j,0,attribute);
-  put_pixel(PROBE_BOOK,i,j,0,DONE);
-  if (FMI_DEBUG(1)){
-    /*    fprintf(stderr," i=%d j=%d area=%d\n",i,j,area);fflush(stderr); */
-  };
-  dir=ROT_CODE(i,j);
-  propagate_attribute(i+ROTX(dir  ),j+ROTY(dir  ),min_value,attribute);
-  propagate_attribute(i+ROTX(dir+1),j+ROTY(dir+1),min_value,attribute);
-  propagate_attribute(i+ROTX(dir+2),j+ROTY(dir+2),min_value,attribute);
-  propagate_attribute(i+ROTX(dir+3),j+ROTY(dir+3),min_value,attribute);
+int ROTY(int dir){
+  return roty[(unsigned)dir & 3];
 }
 
-/* MAIN PROCESS (recursive) */
-/*void traverse_image(FmiImage *target,FmiImage *trace,int i,int j,int min_value){ */
-void traverse_image(int i,int j,int min_value){
-  /*  static int area,perimeter; */
-  /*  static int histogram[256]; */
-  /*  static Histogram histogram; */
-  /*  Histogram histogram; */
-  int attribute;
-  int dir;
-  if (!legal_coords(PROBE_DOMAIN,i,j)) return;
-  /*  if (get_pixel(trace,i,j,0)!=UNVISITED) return; */
-  if (get_pixel(PROBE_BOOK,i,j,0)!=UNVISITED) return;
-  
-  /*  fprintf(stderr,"traverse, i=%d, j=%d \n",i,j); */
-  if (get_pixel(PROBE_DOMAIN,i,j,0)<min_value){
-    /*    put_pixel(trace,i,j,0,0); */
-    put_pixel(PROBE_BOOK,i,j,0,DETECTED);
+
+/**
+ * @brief Original stack-minimisation trick, retained for traversal order.
+ * The coordinate-dependent rotation no longer controls call-stack depth.
+ */
+static inline int rotation_code(int i, int j)
+{
+  return ((((unsigned)i + (unsigned)j) & 64) +
+          2 * (((unsigned)i - (unsigned)j) & 64)) / 64;
+}
+
+int ROT_CODE(int i, int j) {
+  return rotation_code(i, j);
+}
+
+/**
+ * @brief Explicit depth-first walk with one byte per saved parent.
+ *
+ * Reversing the step to a child recovers the parent coordinates and offset.
+ * Bits 3..5 store the parent's exclusive direction limit (4..7); bits 0..2
+ * store the unwrapped direction taken (0..6), so the walk resumes in order.
+ * For matching geometries, marking before descent bounds the path by the
+ * number of domain gates. The caller supplies the storage.
+ */
+typedef struct SpeckWalk {
+  Byte *path;
+  size_t depth, capacity, offset;
+  int i, j, next, end;
+  int step[4];
+} SpeckWalk;
+
+/**
+ * @brief Image views and component workspace for one binary probe.
+ *
+ * The search path must survive component processing. Measurement and
+ * attribute propagation run in sequence and reuse a second path.
+ * Binaryprobe owns both paths and the bookkeeping plane.
+ */
+typedef struct SpeckProbe {
+  FmiImage *domain, *source, *target, *book;
+  Byte *source_plane, *target_plane, *book_plane;
+  Byte *path;
+  size_t area;
+} SpeckProbe;
+
+static size_t image_area(const FmiImage *image)
+{
+  if (image->width < 0 || image->height < 0 ||
+      (image->height && image->width > INT_MAX / image->height)) {
+    fmi_error("filter_specks: image dimensions out of range");
+  }
+  return (size_t)image->width * image->height;
+}
+
+static inline int in_bounds(const FmiImage *image, int i, int j)
+{
+  return (unsigned)i < (unsigned)image->width && (unsigned)j < (unsigned)image->height;
+}
+
+static inline SpeckWalk begin_walk(Byte *path, size_t area, int width)
+{
+  SpeckWalk walk = {.path = path, .capacity = area, .step = {1, -width, width, -1}};
+  return walk;
+}
+
+/** @brief Save the parent continuation before descending to an accepted gate. */
+static inline void enter_gate(SpeckWalk *walk, int i, int j, size_t offset)
+{
+  if (walk->end) {
+    if (walk->depth == walk->capacity) {
+      fmi_error("filter_specks: traversal exceeds image area");
+    }
+    walk->path[walk->depth++] = (Byte)((walk->end << 3) | (walk->next - 1));
+  }
+  walk->i = i;
+  walk->j = j;
+  walk->offset = offset;
+  walk->next = rotation_code(i, j);
+  walk->end = walk->next + 4;
+}
+
+/**
+ * @brief Yield a candidate neighbour, backtracking over exhausted gates.
+ * @return 1 for a candidate, 0 when the walk is exhausted.
+ *
+ * @warning Check both coordinates before using the offset: an invalid
+ * neighbour may cross a row boundary or wrap in size_t arithmetic.
+ */
+static inline int next_gate(SpeckWalk *walk, int *i, int *j, size_t *offset)
+{
+  int direction;
+  while (walk->next == walk->end) {
+    int parent;
+    if (!walk->depth) {
+      return 0;
+    }
+    parent = walk->path[--walk->depth];
+    direction = parent & 7;
+    walk->i -= rotx[direction & 3];
+    walk->j -= roty[direction & 3];
+    walk->offset -= walk->step[direction & 3];
+    walk->next = direction + 1;
+    walk->end = parent >> 3;
+  }
+  direction = walk->next++ & 3;
+  *i = walk->i + rotx[direction];
+  *j = walk->j + roty[direction];
+  *offset = walk->offset + walk->step[direction];
+  return 1;
+}
+
+/**
+ * @brief Use a shared offset only for matching image dimensions.
+ * Otherwise retain FMI coordinate handling through get_pixel and put_pixel.
+ */
+static Byte *matching_plane(FmiImage *image, const FmiImage *domain)
+{
+  if (image->width == domain->width && image->height == domain->height) {
+    return image->array;
+  } else {
+    return NULL;
+  }
+}
+
+static inline Byte read_gate(FmiImage *image, const Byte *plane, int i, int j, size_t offset)
+{
+  if (plane) {
+    return plane[offset];
+  } else {
+    return get_pixel(image, i, j, 0);
+  }
+}
+
+static inline void write_gate(FmiImage *image, Byte *plane, int i, int j, size_t offset, Byte value)
+{
+  if (plane) {
+    plane[offset] = value;
+  } else {
+    put_pixel(image, i, j, 0, value);
+  }
+}
+
+/**
+ * @brief Preserve the observed wrapped boundary moments of the old probe.
+ *
+ * The original int products i*i, j*j and i*j can overflow before accumulation.
+ * Unsigned arithmetic reproduces the observed wrap without signed overflow.
+ * Correcting these moments could change the detector response.
+ */
+static inline long boundary_product(int a, int b)
+{
+  unsigned value = (unsigned)a * (unsigned)b;
+  if (value <= INT_MAX) {
+    return (long)value;
+  } else {
+    return -1L - (long)(UINT_MAX - value);
+  }
+}
+
+/** @brief Recover the legacy signed long result after unsigned accumulation. */
+static inline long signed_sum(unsigned long value)
+{
+  if (value <= LONG_MAX) {
+    return (long)value;
+  } else {
+    return -1L - (long)(ULONG_MAX - value);
+  }
+}
+
+/**
+ * @brief Process a single speck: compute its area, histogram and perimeter.
+ *
+ * The trace marks accepted gates during measurement. Boundary moments count
+ * rejected neighbour steps, including steps outside the image, rather than
+ * unique boundary pixels.
+ */
+static void probe_speck(const SpeckProbe *probe, int i, int j, size_t offset, Byte min_value,
+                        Histogram histogram)
+{
+  const FmiImage *domain = probe->domain;
+  const Byte *values = domain->array;
+  SpeckWalk walk = begin_walk(probe->path, probe->area, domain->width);
+  unsigned long edges = 0, si = 0, sj = 0, sii = 0, sjj = 0, sij = 0;
+  long area = 0;
+  Byte low = 255, high = 0;
+
+  do {
+    Byte g;
+    if (!in_bounds(domain, i, j) || values[offset] < min_value) {
+      ++edges;
+      si += (unsigned long)i;
+      sj += (unsigned long)j;
+      sii += (unsigned long)boundary_product(i, i);
+      sjj += (unsigned long)boundary_product(j, j);
+      sij += (unsigned long)boundary_product(i, j);
+      continue;
+    }
+    if (read_gate(probe->target, probe->target_plane, i, j, offset) != UNVISITED) {
+      continue;
+    }
+    write_gate(probe->target, probe->target_plane, i, j, offset, VISITED);
+    g = read_gate(probe->source, probe->source_plane, i, j, offset);
+    ++area;
+    ++histogram[g];
+    if (g < low) low = g;
+    if (g > high) high = g;
+    enter_gate(&walk, i, j, offset);
+  } while (next_gate(&walk, &i, &j, &offset));
+
+  histogram[HIST_AREA] = area;
+  histogram[HIST_MIN] = low;
+  histogram[HIST_MAX] = high;
+  histogram[HIST_SIZE] = signed_sum(edges);
+  histogram[HIST_PERIMx3] = signed_sum(3 * edges);
+  histogram[HIST_SUM_I] = signed_sum(si);
+  histogram[HIST_SUM_J] = signed_sum(sj);
+  histogram[HIST_SUM_II] = signed_sum(sii);
+  histogram[HIST_SUM_JJ] = signed_sum(sjj);
+  histogram[HIST_SUM_IJ] = signed_sum(sij);
+}
+
+/**
+ * @brief Spread the calculated attribute within a speck.
+ *
+ * Rewalking the speck avoids keeping a separate list of its gates.
+ */
+static void propagate_attribute(const SpeckProbe *probe, int i, int j, size_t offset,
+                                Byte min_value, Byte attribute)
+{
+  const FmiImage *domain = probe->domain;
+  SpeckWalk walk = begin_walk(probe->path, probe->area, domain->width);
+  do {
+    if (!in_bounds(domain, i, j) || domain->array[offset] < min_value ||
+        read_gate(probe->book, probe->book_plane, i, j, offset) == DONE) {
+      continue;
+    }
+    write_gate(probe->target, probe->target_plane, i, j, offset, attribute);
+    write_gate(probe->book, probe->book_plane, i, j, offset, DONE);
+    enter_gate(&walk, i, j, offset);
+  } while (next_gate(&walk, &i, &j, &offset));
+}
+
+/**
+ * @brief Search for segments and process each encountered speck.
+ * Measurement, callback, scaling and propagation finish before the search
+ * resumes, preserving the original callback sequence.
+ */
+static void traverse_image(const SpeckProbe *probe, int i, int j, size_t offset,
+                           Byte min_value, int (*histogram_function)(Histogram), Byte *path)
+{
+  const FmiImage *domain = probe->domain;
+  SpeckWalk walk = begin_walk(path, probe->area, domain->width);
+  Histogram histogram;
+
+  do {
+    int attribute;
+    if (!in_bounds(domain, i, j) ||
+        read_gate(probe->book, probe->book_plane, i, j, offset) != UNVISITED) {
+      continue;
+    }
     /* SEARCH MODE (continue searching segments in image) */
-        dir=ROT_CODE(i,j);
-	/*dir=0; */
-    traverse_image(i+ROTX(dir  ),j+ROTY(dir  ),min_value);
-    traverse_image(i+ROTX(dir+1),j+ROTY(dir+1),min_value);
-    traverse_image(i+ROTX(dir+2),j+ROTY(dir+2),min_value);
-    traverse_image(i+ROTX(dir+3),j+ROTY(dir+3),min_value);}
-  else{
-    /* SPECK PROBE MODE */
-    /* DETECT SPECK, COMPUTE ITS AREA, HISTOGRAM, PERIMETER ON THE RUN */
-    /*    histogram[HIST_AREA]=0; */
-    /*    histogram[HIST_PERIMx3]=0; */
-    /*    clear_histogram(histogram); */
-
-    clear_histogram_full(PROBE_SPECK_HISTOGRAM);
-    /*    PROBE_SPECK_HISTOGRAM[HIST_MIN]=255; */
-    PROBE_SPECK_HISTOGRAM[HIST_MIN]=255;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_I]=0;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_J]=0;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_II]=0;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_JJ]=0;
-    PROBE_SPECK_HISTOGRAM[HIST_SUM_IJ]=0;
-
-
-    /*    probe_speck(target,trace,i,j,min_value,PROBE_SPECK_HISTOGRAM); */
-    probe_speck(i,j,min_value);
-    put_pixel(PROBE_BOOK,i,j,0,DETECTED);
-
-    /*    attribute=histogram_function(PROBE_SPECK_HISTOGRAM); */
-    attribute=PROBE_SPECK_HISTOGRAM_INFO(PROBE_SPECK_HISTOGRAM);
-    if (histogram_scaling_function!=NULL)
-      attribute=histogram_scaling_function(histogram_scaling_parameter,attribute);
-
-    if (FMI_DEBUG(5)){
-      fprintf(stderr," found speck, i=%d, j=%d  \n",i,j);
-      fprintf(stderr,"        size: %d \n",(int)PROBE_SPECK_HISTOGRAM[HIST_AREA]);
-      fprintf(stderr,"   function value: %d \n",attribute);
-      fflush(stderr);}
-	
-    if (attribute<1)  attribute=1;
-    if (attribute>250)  attribute=250;
-    propagate_attribute(i,j,min_value,attribute);
-    fmi_debug(5,"mark_speck_size finished");
-  }
+    if (domain->array[offset] < min_value) {
+      write_gate(probe->book, probe->book_plane, i, j, offset, DETECTED);
+      enter_gate(&walk, i, j, offset);
+      continue;
+    }
+    /* SPECK PROBE MODE: measure the speck, then propagate its attribute. */
+    memset(histogram, 0, sizeof(histogram));
+    probe_speck(probe, i, j, offset, min_value, histogram);
+    write_gate(probe->book, probe->book_plane, i, j, offset, DETECTED);
+    attribute = histogram_function(histogram);
+    if (histogram_scaling_function) {
+      attribute = histogram_scaling_function(histogram_scaling_parameter, attribute);
+    }
+    if (FMI_DEBUG(5)) {
+      fprintf(stderr, " found speck, i=%d, j=%d  \n        size: %d \n   function value: %d \n",
+              i, j, (int)histogram[HIST_AREA], attribute);
+      fflush(stderr);
+    }
+    if (attribute < 1) attribute = 1;
+    if (attribute > 250) attribute = 250;
+    propagate_attribute(probe, i, j, offset, min_value, (Byte)attribute);
+    if (FMI_DEBUG(5)) {
+      fmi_debug(5, "mark_speck_size finished");
+    }
+  } while (next_gate(&walk, &i, &j, &offset));
 }
 
-/* CLIENT (STARTER) */
-void Binaryprobe(FmiImage *domain,FmiImage *source,FmiImage *trace,int (* histogram_function)(Histogram),unsigned char min_value){ 
-  register int i,j;
-  fmi_debug(3,"filter_specks");
-  if (source->channels!=1) 
+/**
+ * @brief Measure connected segments and spread their attributes.
+ * @param[in] domain Image defining segment membership.
+ * @param[in] source Single-channel image supplying histogram values.
+ * @param[out] trace Attribute image with the source geometry.
+ * @param[in] histogram_function Function mapping a histogram to an attribute.
+ * @param[in] min_value Minimum accepted domain byte value.
+ *
+ * When traversal is required, workspace is source_area + 2 * domain_area bytes
+ * (three bytes per gate for equal-sized images). The bookkeeping
+ * plane requires no original-value storage.
+ *
+ * Small workspaces use the 4096-byte local buffer to avoid heap
+ * allocation. Larger workspaces use one heap allocation, keeping
+ * traversal stack usage independent of segment size.
+ *
+ * @note Traversal state is local to each invocation. Histogram scaling
+ * and debug configuration remain shared.
+ * @warning Invalid dimensions or workspace allocation failure terminate
+ * the process through fmi_error.
+ */
+void Binaryprobe(FmiImage *domain, FmiImage *source, FmiImage *trace,
+                 int (*histogram_function)(Histogram), Byte min_value)
+{
+  Byte local[4096];
+  FmiImage book;
+  Byte *work, *search;
+  size_t source_area = image_area(source), domain_area = image_area(domain), bytes;
+  SpeckProbe probe;
+  int i, j;
+
+  fmi_debug(3, "filter_specks");
+  if (source->channels != 1) {
     fmi_error("filter_specks: other than single-channel source");
-  PROBE_DOMAIN=domain;
-  PROBE_SOURCE=source;
-  PROBE_TARGET=trace;
-
-  if (probe_book_initialized == 0) {
-    init_new_image(PROBE_BOOK);
-    probe_book_initialized = 1;
   }
-
-  canonize_image(source,PROBE_BOOK);
-  canonize_image(source,PROBE_TARGET);
-  fill_image(PROBE_BOOK,UNVISITED);
-  fill_image(trace,0);
-
-  PROBE_SPECK_HISTOGRAM_INFO=histogram_function;
-
-
-  fmi_debug(4,"filter_specks...");
-
-  for (i=0;i<source->width;i++)
-    for (j=0;j<source->height;j++)
-      /*traverse_image(source,trace,i,j,min_value); */
-      traverse_image(i,j,min_value);
-
-  fmi_debug(4,"filter_specks, DONE.");
-
-  if (FMI_DEBUG(5))
-    write_image("probe",PROBE_BOOK,PGM_RAW);
-
-  reset_image(PROBE_BOOK);
-}
-
-void detect_specks(FmiImage *source,FmiImage *trace,unsigned char min_value,int (* histogram_function)(Histogram)){ 
-  Binaryprobe(source,source,trace,histogram_function,min_value);
-}
-
-/* DEBUGGING... */
-void test_rotation(FmiImage *target,FmiImage *trace,int i,int j,int rec_depth){
-  int dir=1;
-  /*int k,l; */
-  if (!legal_coords(target,i,j)) return;
-  if (get_pixel(trace,i,j,0)!=UNVISITED) return;
-  /*  fprintf(stderr,"\ti=%d \tj=%d \tdepth=%d\n",i,j,rec_depth); fflush(stderr); */
-  put_pixel(trace,i,j,0,10+dir);
-  /*  fprintf(stderr,"ok\n"); fflush(stderr); */
-  /*  for (i=0;i<target->width;i++) */
-  /*  for (j=0;j<target->height;j++){ */
-
-  if ((rec_depth&255)==0) {
-    fprintf(stderr,"\ti=%d \tj=%d \tdepth=%d\n",i,j,rec_depth); fflush(stderr);
+  canonize_image(source, trace);
+  if (!source_area) {
+    return;
   }
-  dir=ROT_CODE(i,j);
-  put_pixel(trace,i,j,0,10+dir);
-  put_pixel(target,i,j,0,(rec_depth>>8)&255);
-  test_rotation(target,trace,i+ROTX(dir  ),j+ROTY(dir  ),rec_depth+1);
-  test_rotation(target,trace,i+ROTX(dir+1),j+ROTY(dir+1),rec_depth+1);
-  test_rotation(target,trace,i+ROTX(dir+2),j+ROTY(dir+2),rec_depth+1);
-  test_rotation(target,trace,i+ROTX(dir+3),j+ROTY(dir+3),rec_depth+1);
-  /*  fmi_debug(1,"finito"); */
+  if (!source->array || !trace->array || (domain_area && !domain->array)) {
+    fmi_error("filter_specks: missing image data");
+  }
+  memset(trace->array, 0, source_area);
+
+  fmi_debug(4, "filter_specks...");
+  /* If no gate reaches the threshold, the cleared trace is already the
+   * result. Keep the full walk when the debug bookkeeping image is needed. */
+  if (domain == source && !FMI_DEBUG(5)) {
+    size_t gate = 0;
+    while (gate < domain_area && domain->array[gate] < min_value) {
+      ++gate;
+    }
+    if (gate == domain_area) {
+      fmi_debug(4, "filter_specks, DONE.");
+      return;
+    }
+  }
+  if (domain_area > (SIZE_MAX - source_area) / 2) {
+    fmi_error("filter_specks: workspace too large");
+  }
+  bytes = source_area + 2 * domain_area;
+  if (bytes <= sizeof(local)) {
+    work = local;
+  } else {
+    work = RAVE_MALLOC(bytes);
+  }
+  if (!work) {
+    fmi_error("filter_specks: unable to allocate workspace");
+  }
+  book = *source;
+  book.array = work;
+  book.original = NULL;
+  book.comment_string[0] = '\0';
+  book.max_value = 255;
+  book.type = TRUE_IMAGE;
+  book.coord_overflow_handler_x = BORDER;
+  book.coord_overflow_handler_y = BORDER;
+  memset(work, UNVISITED, source_area);
+
+  search = work + source_area;
+  probe = (SpeckProbe){
+      domain, source, trace, &book,
+      matching_plane(source, domain), matching_plane(trace, domain),
+      matching_plane(&book, domain), search + domain_area, domain_area
+  };
+  /* Keep the original column-first order for component seeds. */
+  for (i = 0; i < source->width; ++i) {
+    size_t at = i, offset = i;
+    for (j = 0; j < source->height; ++j) {
+      if (work[at] == UNVISITED) {
+        traverse_image(&probe, i, j, offset, min_value, histogram_function, search);
+      }
+      at += source->width;
+      offset += domain->width;
+    }
+  }
+  fmi_debug(4, "filter_specks, DONE.");
+  if (FMI_DEBUG(5)) {
+    write_image("probe", &book, PGM_RAW);
+  }
+  if (work != local) {
+    RAVE_FREE(work);
+  }
 }
 
+/** @brief Measure specks using the same image as domain and histogram source. */
+void detect_specks(FmiImage *source, FmiImage *trace, Byte min_value,
+                   int (*histogram_function)(Histogram))
+{
+  Binaryprobe(source, source, trace, histogram_function, min_value);
+}
 
+/**
+ * @brief Diagnostic of the original rotation scheme and traversal depth.
+ * The trace stores the starting direction plus 10; the target stores bits
+ * 8..15 of the depth including rec_depth.
+ */
+void test_rotation(FmiImage *target, FmiImage *trace, int i, int j, int rec_depth)
+{
+  size_t area = image_area(target), offset;
+  Byte *path, *plane;
+  SpeckWalk walk;
+
+  if (!in_bounds(target, i, j) || get_pixel(trace, i, j, 0) != UNVISITED) {
+    return;
+  }
+  path = RAVE_MALLOC(area);
+  if (!path) {
+    fmi_error("test_rotation: unable to allocate workspace");
+  }
+  plane = matching_plane(trace, target);
+  offset = (size_t)j * target->width + i;
+  walk = begin_walk(path, area, target->width);
+  do {
+    if (in_bounds(target, i, j) && read_gate(trace, plane, i, j, offset) == UNVISITED) {
+      long long depth;
+      enter_gate(&walk, i, j, offset);
+      depth = (long long)rec_depth + (long long)walk.depth;
+      if ((depth & 255) == 0) {
+        fprintf(stderr, "\ti=%d \tj=%d \tdepth=%lld\n", i, j, depth);
+        fflush(stderr);
+      }
+      write_gate(trace, plane, i, j, offset, (Byte)(10 + walk.next));
+      target->array[offset] = (Byte)(((unsigned long long)depth >> 8) & 255);
+    }
+  } while (next_gate(&walk, &i, &j, &offset));
+  RAVE_FREE(path);
+}

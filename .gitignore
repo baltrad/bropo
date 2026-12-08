@@ -7,5 +7,14 @@
 Debug/
 *~
 *.pyc
-
+/def.mk
+/config.log
+/config.status
+/autom4te.cache/
+.dep/
+__pycache__/
+/docs/personal/
+.ruff_cache
+.run
+.idea
 

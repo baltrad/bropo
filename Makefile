@@ -50,7 +50,7 @@ doc:
 	$(MAKE) -C doxygen doc
 
 .PHONY:test
-test: def.mk
+test: build def.mk
 	@chmod +x ./tools/test_ropo.sh
 	@./tools/test_ropo.sh
 

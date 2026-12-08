@@ -138,7 +138,7 @@ static inline SpeckWalk begin_walk(Byte *path, size_t area, int width)
 static inline void enter_gate(SpeckWalk *walk, int i, int j, size_t offset)
 {
   if (walk->end) {
-    if (walk->depth == walk->capacity) {
+    if (walk->depth >= walk->capacity) {
       fmi_error("filter_specks: traversal exceeds image area");
     }
     walk->path[walk->depth++] = (Byte)((walk->end << 3) | (walk->next - 1));

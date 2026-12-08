@@ -58,15 +58,15 @@
 /** @} */
 
 /* unit steps in four directions */
-static const int rotx[4] = {1, 0, 0, -1};
-static const int roty[4] = {0, -1, 1, 0};
+static const int ROT_X[4] = {1, 0, 0, -1};
+static const int ROT_Y[4] = {0, -1, 1, 0};
 
 int ROTX(int dir){
-  return rotx[(unsigned)dir & 3];
+  return ROT_X[(unsigned)dir & 3];
 }
 
 int ROTY(int dir){
-  return roty[(unsigned)dir & 3];
+  return ROT_Y[(unsigned)dir & 3];
 }
 
 
@@ -167,15 +167,15 @@ static inline int next_gate(SpeckWalk *walk, int *i, int *j, size_t *offset)
     }
     parent = walk->path[--walk->depth];
     direction = parent & 7;
-    walk->i -= rotx[direction & 3];
-    walk->j -= roty[direction & 3];
+    walk->i -= ROT_X[direction & 3];
+    walk->j -= ROT_Y[direction & 3];
     walk->offset -= walk->step[direction & 3];
     walk->next = direction + 1;
     walk->end = parent >> 3;
   }
   direction = walk->next++ & 3;
-  *i = walk->i + rotx[direction];
-  *j = walk->j + roty[direction];
+  *i = walk->i + ROT_X[direction];
+  *j = walk->j + ROT_Y[direction];
   *offset = walk->offset + walk->step[direction];
   return 1;
 }

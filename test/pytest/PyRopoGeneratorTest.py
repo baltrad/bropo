@@ -73,6 +73,29 @@ class PyRopoGeneratorTest(unittest.TestCase):
     b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
     b.speck(-20, 5)
 
+  def testSpeck_recursive_reference(self):
+    a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
+    b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
+    b.speck(-20, 5)
+
+    # reference values from the original recursive implementation
+    probability = b.getProbabilityField(0).toRaveField(1).getData()
+    numpy.testing.assert_array_equal(
+      [[0, 0, 0, 0],
+       [183, 183, 0, 0],
+       [0, 0, 0, 5]],
+      probability[29:32, 67:71]
+    )
+
+    restored = b.restore(128).toPolarScan().getParameter("DBZH").getData()
+    numpy.testing.assert_array_equal(
+      [[17, 19, 21, 23],
+       [0, 0, 18, 17],
+
+       [15, 0, 22, 31]],
+      restored[29:32, 67:71]
+    )
+
   @staticmethod
   def _speckInput(data, dtype=numpy.uint8, metadata=(0.5, -32.0, 255.0, 0.0)):
     parameter = _polarscanparam.new()
@@ -102,6 +125,8 @@ class PyRopoGeneratorTest(unittest.TestCase):
       ("ring", [[200, 200, 200], [200, 0, 200], [200, 200, 200]],
        [[99, 99, 99], [99, 0, 99], [99, 99, 99]]),
       ("separate ray ends", [[0, 0, 200], [200, 0, 0]], [[0, 0, 213], [213, 0, 0]]),
+      ("four corners", [[200, 0, 0, 200], [0, 0, 0, 0], [200, 0, 0, 200]],
+       [[213, 0, 0, 213], [0, 0, 0, 0], [213, 0, 0, 213]]),
     )
     generator = _ropogenerator.new()
     # Reuse the generator across different shapes and return to the first scan.
@@ -218,6 +243,15 @@ class PyRopoGeneratorTest(unittest.TestCase):
     self.assertTrue(numpy.all(probability == 5))
     self.assertTrue(numpy.all(scan.getParameter("DBZH").getData() == 200))
 
+    # Reuse the generator with a small image after the large component.
+    _, small = self._speckInput([[200, 0, 200]])
+    generator.setImage(small)
+    self.assertEqual(0, generator.getProbabilityFieldCount())
+    classification = generator.speck(-20, 5).classify().classification.toRaveField(1)
+    numpy.testing.assert_array_equal([[213, 0, 213]], classification.getData())
+    restored = generator.restore(128).toPolarScan().getParameter("DBZH").getData()
+    numpy.testing.assert_array_equal([[0, 0, 0]], restored)
+
   def testSpeck_differentUndetect_restore(self):
     a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
     a.getParameter("DBZH").undetect = 254.0
@@ -253,10 +287,40 @@ class PyRopoGeneratorTest(unittest.TestCase):
     b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
     b.clutter(-5, 5)
 
+  def testClutter_part_2(self):
+    a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
+    for compactness in (5, 60):
+      with self.subTest(compactness=compactness):
+        b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
+        b.clutter(-5, compactness)
+
   def testClutter2(self):
     a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)
     b = _ropogenerator.new(_fmiimage.fromRave(a, "DBZH"))
-    b.clutter(-5, 60)
+    b.clutter2(-5, 60)
+
+  def testClutterComponentResponses(self):
+    data = [
+      [0, 0, 0, 0, 0, 0, 0],
+      [0, 200, 200, 200, 0, 200, 0],
+      [0, 200, 0, 200, 0, 0, 0],
+      [0, 200, 200, 200, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0],
+    ]
+    for detector, limit, ring, single in (("clutter", 5, 64, 36), ("clutter2", 60, 140, 136)):
+      with self.subTest(detector=detector):
+        _, image = self._speckInput(data)
+        generator = getattr(_ropogenerator.new(image), detector)(-5, limit)
+        field = generator.getProbabilityField(0).toRaveField(1)
+        self.assertEqual(f"{detector.upper()}: -5,{limit}", field.getAttribute("how/task_args"))
+        expected = [
+          [0, 0, 0, 0, 0, 0, 0],
+          [0, ring, ring, ring, 0, single, 0],
+          [0, ring, 0, ring, 0, 0, 0],
+          [0, ring, ring, ring, 0, 0, 0],
+          [0, 0, 0, 0, 0, 0, 0],
+        ]
+        numpy.testing.assert_array_equal(expected, field.getData())
 
   def testSoftcut(self):
     a = _raveio.open(self.PVOL_RIX_TESTFILE).object.getScan(0)

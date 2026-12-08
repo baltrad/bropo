@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['init_0',['init',['../namespaceropo__realtime.html#a4be4055f3361d4800e16bc2e2e38cda6',1,'ropo_realtime']]]
+  ['detect_5fspecks_0',['detect_specks',['../fmi__image__filter__speck_8c.html#af0b40d15f768f31b991c13d17e88d68d',1,'fmi_image_filter_speck.c']]]
 ];

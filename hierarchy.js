@@ -13,5 +13,7 @@ var hierarchy =
     [ "rave_quality_plugin", null, [
       [ "ropo_quality_plugin", "classropo__quality__plugin_1_1ropo__quality__plugin.html", null ]
     ] ],
-    [ "RopoGenerator_PgmCodeMapping", "structRopoGenerator__PgmCodeMapping.html", null ]
+    [ "RopoGenerator_PgmCodeMapping", "structRopoGenerator__PgmCodeMapping.html", null ],
+    [ "SpeckProbe", "structSpeckProbe.html", null ],
+    [ "SpeckWalk", "structSpeckWalk.html", null ]
 ];

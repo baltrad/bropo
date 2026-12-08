@@ -15,5 +15,7 @@ var annotated_dup =
     [ "Horizontal", "structHorizontal.html", null ],
     [ "PyFmiImage", "structPyFmiImage.html", "structPyFmiImage" ],
     [ "PyRopoGenerator", "structPyRopoGenerator.html", "structPyRopoGenerator" ],
-    [ "RopoGenerator_PgmCodeMapping", "structRopoGenerator__PgmCodeMapping.html", "structRopoGenerator__PgmCodeMapping" ]
+    [ "RopoGenerator_PgmCodeMapping", "structRopoGenerator__PgmCodeMapping.html", "structRopoGenerator__PgmCodeMapping" ],
+    [ "SpeckProbe", "structSpeckProbe.html", null ],
+    [ "SpeckWalk", "structSpeckWalk.html", null ]
 ];

@@ -10,7 +10,7 @@ var dir_c437e554cd6ab630c9743f6a146d1a3b =
     [ "fmi_image_filter_line.h", "fmi__image__filter__line_8h_source.html", null ],
     [ "fmi_image_filter_morpho.c", "fmi__image__filter__morpho_8c_source.html", null ],
     [ "fmi_image_filter_morpho.h", "fmi__image__filter__morpho_8h_source.html", null ],
-    [ "fmi_image_filter_speck.c", "fmi__image__filter__speck_8c_source.html", null ],
+    [ "fmi_image_filter_speck.c", "fmi__image__filter__speck_8c.html", "fmi__image__filter__speck_8c" ],
     [ "fmi_image_filter_speck.h", "fmi__image__filter__speck_8h_source.html", null ],
     [ "fmi_image_filter_texture.c", "fmi__image__filter__texture_8c_source.html", null ],
     [ "fmi_image_filter_texture.h", "fmi__image__filter__texture_8h_source.html", null ],

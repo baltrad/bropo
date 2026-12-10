@@ -383,7 +383,7 @@ static PolarScan_t* RaveFmiImageInternal_fmiImageToScan(RaveFmiImage_t* self, co
           } else if (v == image->original_undetect) {
             v = 0;
           } else {
-            v = v*image->original_gain + v*image->original_offset;
+            v = v*image->original_gain + image->original_offset;
             v = (v - (-32.0))/0.5;
           }
         }

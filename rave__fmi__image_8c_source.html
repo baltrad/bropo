@@ -453,7 +453,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('rave__fmi__ima
 <div class="line"><a id="l00383" name="l00383"></a><span class="lineno">  383</span>          } <span class="keywordflow">else</span> <span class="keywordflow">if</span> (v == image-&gt;original_undetect) {</div>
 <div class="line"><a id="l00384" name="l00384"></a><span class="lineno">  384</span>            v = 0;</div>
 <div class="line"><a id="l00385" name="l00385"></a><span class="lineno">  385</span>          } <span class="keywordflow">else</span> {</div>
-<div class="line"><a id="l00386" name="l00386"></a><span class="lineno">  386</span>            v = v*image-&gt;original_gain + v*image-&gt;original_offset;</div>
+<div class="line"><a id="l00386" name="l00386"></a><span class="lineno">  386</span>            v = v*image-&gt;original_gain + image-&gt;original_offset;</div>
 <div class="line"><a id="l00387" name="l00387"></a><span class="lineno">  387</span>            v = (v - (-32.0))/0.5;</div>
 <div class="line"><a id="l00388" name="l00388"></a><span class="lineno">  388</span>          }</div>
 <div class="line"><a id="l00389" name="l00389"></a><span class="lineno">  389</span>        }</div>

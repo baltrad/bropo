@@ -152,6 +152,20 @@ class FmiImageTest(unittest.TestCase):
     # Expected result is (20.0*0.001- (-32))/0.5
     self.assertAlmostEqual(64.0, c.getParameter("DBZH").getValue(1,1)[1], 2)
 
+  def testToPolarScan_datatype2_nonzeroOffset(self):
+    scan = _raveio.open(self.SCAN16_TESTFILE).object
+    param = scan.getParameter("DBZH")
+    param.gain = 0.5
+    param.offset = -2.0
+    param.setValue((1, 1), 10)
+
+    image = _fmiimage.fromRave(scan, "DBZH")
+    result = image.toPolarScan("DBZH", 2).getParameter("DBZH")
+
+    self.assertEqual(0.5, result.gain)
+    self.assertEqual(-32.0, result.offset)
+    self.assertEqual(70, result.getValue(1, 1)[1])
+
   def testToRaveField(self):
     a = _raveio.open(self.PVOL_TESTFILE).object
     b = _fmiimage.fromRave(a.getScan(0), "DBZH")

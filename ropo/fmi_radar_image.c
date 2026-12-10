@@ -1423,8 +1423,7 @@ void detect_biomet(FmiImage *source, FmiImage *prob, int intensity_max,
   canonize_image(source, prob);
   for (k = 0; k < source->channels; k++) {
     for (i = 0; i < source->width; i++) {
-
-      h = bin_to_altitude(i, source[k + 1].elevation_angle);
+      h = bin_to_altitude(i, source[k].elevation_angle);
       /*printf("bin %d[%d]: %d metres",i,k,h); */
       h = (pseudo_sigmoid(altitude_delta, altitude_max - h) + 255) / 2;
       /*      printf(", prob=%d\n",h); */
